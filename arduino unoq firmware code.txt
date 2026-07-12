@@ -1,0 +1,191 @@
+#include <Wire.h>
+#include <VL53L0X.h>
+#include <DHT.h>
+#include <ArduinoJson.h>
+
+// ================= VL53L0X =================
+VL53L0X sensor;
+
+// ================= PIR =====================
+#define PIR_PIN 2
+
+// ================= DHT11 ===================
+#define DHTPIN 3
+#define DHTTYPE DHT11
+DHT dht(DHTPIN, DHTTYPE);
+
+// ================= MQ2 =====================
+#define MQ2_PIN A0
+
+unsigned long preheatStartTime = 0;
+bool isPreheated = false;
+const unsigned long PREHEAT_TIME = 600000;
+int baselineValue = 0;
+
+// =========================================================
+
+void setup()
+{
+  Serial.begin(115200);
+
+  // I2C
+  Wire.begin();
+
+  // VL53L0X
+  sensor.setTimeout(500);
+
+  if (!sensor.init())
+  {
+    Serial.println("Failed to detect VL53L0X!");
+  }
+  else
+  {
+    sensor.startContinuous();
+    Serial.println("VL53L0X Ready");
+  }
+
+  // PIR
+  pinMode(PIR_PIN, INPUT);
+
+  // DHT
+  dht.begin();
+
+  // MQ2
+  pinMode(MQ2_PIN, INPUT);
+
+  preheatStartTime = millis();
+
+  Serial.println("All Sensors Initialized");
+
+  delay(15000);   // PIR warm-up
+}
+
+// =========================================================
+
+void loop()
+{
+  //================ VL53L0X =================
+
+  int distance = sensor.readRangeContinuousMillimeters();
+  bool timeout = sensor.timeoutOccurred();
+
+  //================ PIR =====================
+
+  int motion = digitalRead(PIR_PIN);
+
+  //================ DHT11 ===================
+
+  float humidity = dht.readHumidity();
+  float temperature = dht.readTemperature();
+
+  //================ MQ2 =====================
+
+  if(!isPreheated)
+      checkPreheat();
+
+  int sensorValue = analogRead(MQ2_PIN);
+
+  float voltage = sensorValue * (5.0 / 1023.0);
+
+  //================ JSON ====================
+
+  StaticJsonDocument<512> doc;
+
+  doc["distance_mm"] = distance;
+  doc["vl53_timeout"] = timeout;
+
+  doc["motion"] = (motion == HIGH);
+
+  if(isnan(humidity))
+      doc["humidity"] = nullptr;
+  else
+      doc["humidity"] = humidity;
+
+  if(isnan(temperature))
+      doc["temperature"] = nullptr;
+  else
+      doc["temperature"] = temperature;
+
+  doc["mq2_raw"] = sensorValue;
+  doc["mq2_voltage"] = voltage;
+  doc["mq2_ready"] = isPreheated;
+  doc["mq2_baseline"] = baselineValue;
+
+  if(!isPreheated)
+  {
+      doc["mq2_status"] = "Preheating";
+  }
+  else
+  {
+      int relativeValue = sensorValue - baselineValue;
+
+      if(sensorValue < 100)
+          doc["mq2_status"] = "Clean Air";
+      else if(relativeValue < 50)
+          doc["mq2_status"] = "Clean Air";
+      else if(relativeValue < 150)
+          doc["mq2_status"] = "Good Air";
+      else if(relativeValue < 300)
+          doc["mq2_status"] = "Moderate Gas";
+      else if(relativeValue < 500)
+          doc["mq2_status"] = "High Gas";
+      else
+          doc["mq2_status"] = "HAZARDOUS GAS";
+  }
+
+  serializeJson(doc, Serial);
+  Serial.println();
+
+  delay(2000);
+}
+
+// =========================================================
+
+void checkPreheat()
+{
+  unsigned long elapsed = millis() - preheatStartTime;
+
+  if(elapsed >= PREHEAT_TIME)
+  {
+      isPreheated = true;
+      calibrateSensor();
+  }
+}
+
+// =========================================================
+
+void calibrateSensor()
+{
+  int sum = 0;
+
+  for(int i=0;i<50;i++)
+  {
+      sum += analogRead(MQ2_PIN);
+      delay(50);
+  }
+
+  baselineValue = sum / 50;
+}
+
+// =========================================================
+
+void interpretReading(int value)
+{
+  if(!isPreheated)
+      return;
+
+  int relativeValue = value - baselineValue;
+
+  if(value < 100)
+      Serial.println("Clean Air");
+  else if(relativeValue < 50)
+      Serial.println("Clean Air");
+  else if(relativeValue < 150)
+      Serial.println("Good Air");
+  else if(relativeValue < 300)
+      Serial.println("Moderate Gas");
+  else if(relativeValue < 500)
+      Serial.println("High Gas");
+  else
+      Serial.println("HAZARDOUS GAS");
+}
